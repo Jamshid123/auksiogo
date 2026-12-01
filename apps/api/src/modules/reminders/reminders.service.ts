@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
+import type { Prisma } from '@prisma/client'
 import { RULES } from '@auksion/shared'
 import { Clock } from '../../common/clock'
 import { PrismaService } from '../../prisma/prisma.service'
@@ -29,6 +30,21 @@ export class RemindersService {
       update: { minutesBefore, remindAt, sentAt: null },
     })
     return { minutesBefore: r.minutesBefore, remindAt: r.remindAt.toISOString() }
+  }
+
+  /**
+   * Время начала лота изменили (правка в админке): «напомнить за N минут» считается от нового начала.
+   * Уже отправленное напоминание снова ждёт, если по новому времени его срок ещё впереди — иначе человек
+   * получил бы напоминание о старом времени и пропустил бы торги. Вызывается в транзакции правки лота.
+   */
+  async rescheduleForLot(tx: Prisma.TransactionClient, lotId: string, opensAt: Date): Promise<number> {
+    const now = this.clock.now()
+    return tx.$executeRaw`
+      UPDATE "LotReminder"
+      SET "remindAt" = ${opensAt}::timestamptz - make_interval(mins => "minutesBefore"),
+          "sentAt" = CASE WHEN ${opensAt}::timestamptz - make_interval(mins => "minutesBefore") > ${now}::timestamptz
+                          THEN NULL ELSE "sentAt" END
+      WHERE "lotId" = ${lotId}::uuid`
   }
 
   async get(userId: string, lotId: string) {

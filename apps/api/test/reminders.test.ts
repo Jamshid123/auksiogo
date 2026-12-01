@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { FakeClock } from '../src/common/clock'
 import { RemindersService } from '../src/modules/reminders/reminders.service'
 import type { PrismaService } from '../src/prisma/prisma.service'
-import { loginAs, startApp } from './app'
+import { loginAs, loginStaff, startApp } from './app'
 import { cleanDb, createLot, createUser } from './factories'
 
 const db = new PrismaClient()
@@ -45,6 +45,39 @@ describe('Напоминание о начале торгов', () => {
     })
     expect((await app.inject({ method: 'DELETE', url, headers: a.auth })).statusCode).toBe(204)
     expect((await app.inject({ method: 'GET', url, headers: a.auth })).json()).toBeNull()
+  })
+
+  it('перенос начала лота в админке пересчитывает напоминания; уже отправленное — снова ждёт, если новое время впереди', async () => {
+    const H = 3_600_000
+    const opensAt = new Date(Date.now() + 48 * H)
+    const lot = await createLot(db, { status: 'SCHEDULED', opensAt, closesAt: new Date(opensAt.getTime() + 2 * H) })
+    const url = `/api/v1/lots/${lot.id}/reminder`
+    const a = await loginAs(app, 920_011)
+    const b = await loginAs(app, 920_012)
+    expect((await app.inject({ method: 'PUT', url, headers: a.auth, payload: { minutesBefore: 60 } })).statusCode).toBe(
+      200
+    )
+    expect(
+      (await app.inject({ method: 'PUT', url, headers: b.auth, payload: { minutesBefore: 1440 } })).statusCode
+    ).toBe(200)
+    // напоминание «накануне» уже ушло по старому времени
+    await db.lotReminder.updateMany({ where: { lotId: lot.id, minutesBefore: 1440 }, data: { sentAt: new Date() } })
+
+    const staff = await loginStaff(app, { lots: 'edit' })
+    const moved = new Date(opensAt.getTime() + 24 * H)
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/admin/lots/${lot.id}`,
+      headers: staff.write,
+      payload: { opensAt: moved.toISOString(), closesAt: new Date(moved.getTime() + 2 * H).toISOString() },
+    })
+    expect(res.statusCode).toBe(200)
+
+    const rows = await db.lotReminder.findMany({ where: { lotId: lot.id }, orderBy: { minutesBefore: 'asc' } })
+    expect(rows.map((r) => [r.minutesBefore, r.remindAt.getTime(), r.sentAt])).toEqual([
+      [60, moved.getTime() - 60 * 60_000, null],
+      [1440, moved.getTime() - 1440 * 60_000, null],
+    ])
   })
 
   it('нельзя поставить, если до начала меньше выбранного времени', async () => {
