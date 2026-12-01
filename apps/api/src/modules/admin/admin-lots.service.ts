@@ -4,6 +4,7 @@ import { type Attributes, type CategoryField, RULES, snapshotAttributes } from '
 import { Clock } from '../../common/clock'
 import { PrismaService } from '../../prisma/prisma.service'
 import { RelistService } from '../fulfillment/relist.service'
+import { RemindersService } from '../reminders/reminders.service'
 import { RefundsService } from '../payments/refunds.service'
 import { AuditService } from '../staff/audit.service'
 import { conflict, unprocessable } from './admin.schemas'
@@ -34,7 +35,8 @@ type LotFull = Lot & {
   _count?: { admissions: number }
 }
 /** Повторные торги: товар не забрали после оплаты 10% — перед публикацией нужна повторная проверка. */
-const needsRelistCheck = (l: LotFull) => Boolean(l.relistOf?.obligations.some((o) => o.expiredReason === 'PICKUP_MISSED'))
+const needsRelistCheck = (l: LotFull) =>
+  Boolean(l.relistOf?.obligations.some((o) => o.expiredReason === 'PICKUP_MISSED'))
 
 export const lotDto = (l: LotFull) => ({
   id: l.id,
@@ -84,7 +86,8 @@ export class AdminLotsService {
     private readonly audit: AuditService,
     private readonly refunds: RefundsService,
     private readonly clock: Clock,
-    private readonly relist: RelistService
+    private readonly relist: RelistService,
+    private readonly reminders: RemindersService
   ) {}
 
   async list(status?: Lot['status']) {
@@ -180,6 +183,10 @@ export class AdminLotsService {
         product?.costPrice ?? null
       )
       const updated = await tx.lot.update({ where: { id }, data: input, include })
+      // напоминания «о начале» считаются от opensAt — при переносе пересчитываем (иначе придут не вовремя)
+      if (input.opensAt && input.opensAt.getTime() !== l.opensAt.getTime()) {
+        await this.reminders.rescheduleForLot(tx, id, input.opensAt)
+      }
       await this.audit.log(
         {
           actorType: 'staff',

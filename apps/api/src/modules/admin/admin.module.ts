@@ -1,6 +1,7 @@
 import { FulfillmentModule } from '../fulfillment/fulfillment.module'
 import { Module } from '@nestjs/common'
 import { PaymentsModule } from '../payments/payments.module'
+import { RemindersModule } from '../reminders/reminders.module'
 import { AdminAuditController } from './admin-audit.controller'
 import { AdminCategoriesController } from './admin-categories.controller'
 import { AdminLotsController } from './admin-lots.controller'
@@ -13,7 +14,7 @@ import { AdminStaffController } from './admin-staff.controller'
 
 /** API админки (все эндпоинты — @StaffOnly: cookie-сессия сотрудника, CSRF, роли). */
 @Module({
-  imports: [PaymentsModule, FulfillmentModule],
+  imports: [PaymentsModule, FulfillmentModule, RemindersModule],
   controllers: [
     AdminCategoriesController,
     AdminProductsController,
